@@ -1,0 +1,5 @@
+{
+  "name": "SQLPlayground Main",
+  "description": "A frontend UI scaffold for an SQL online compiler featuring a code editor, schema viewer, and output console.",
+  "requestFramePermissions": []
+}
