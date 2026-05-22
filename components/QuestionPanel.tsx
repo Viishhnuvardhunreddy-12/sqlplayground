@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { BookOpen, ChevronRight, ChevronDown, FileQuestion, ArrowRight } from 'lucide-react';
+import { BookOpen, ChevronRight, ChevronDown, FileQuestion } from 'lucide-react';
 import { QuestionPanelProps, Question } from '../types';
 import { easyQuestions } from '../questions/easy';
 import { groupByQuestions } from '../questions/groupBy';

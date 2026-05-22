@@ -24,14 +24,7 @@ type MobileTab = 'editor' | 'output' | 'schema' | 'questions';
 // Max file size for imports (10MB) to prevent browser crash/DoS
 const MAX_IMPORT_SIZE = 10 * 1024 * 1024;
 
-// Security: Allowed MIME types for file uploads
-const ALLOWED_MIME_TYPES = [
-  'application/x-sqlite3',
-  'application/vnd.sqlite3',
-  'application/octet-stream',
-  'text/plain',
-  'application/sql'
-];
+
 
 // Helper component for bottom nav
 const MobileTabButton = ({ active, onClick, icon: Icon, label }: any) => (
@@ -48,7 +41,6 @@ const MobileTabButton = ({ active, onClick, icon: Icon, label }: any) => (
 
 export default function App() {
   const { loaded: clerkLoaded } = useClerk();
-  const [db, setDb] = useState<any>(null);
   const [isReady, setIsReady] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [results, setResults] = useState<QueryResult[] | null>(null);
@@ -69,30 +61,77 @@ export default function App() {
   // Hidden file input for import
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  // Initialize DB
-  useEffect(() => {
-    const initDB = async () => {
-      try {
-        if (!window.initSqlJs) {
-          throw new Error("SQL.js not loaded");
-        }
-        
-        const SQL = await window.initSqlJs({
-          locateFile: (file: string) => `https://cdnjs.cloudflare.com/ajax/libs/sql.js/1.8.0/${file}`
-        });
+  // Background Web Worker references and execution state
+  const workerRef = useRef<Worker | null>(null);
+  const [isExecutingQuery, setIsExecutingQuery] = useState(false);
 
-        const newDb = new SQL.Database();
-        newDb.run(INITIAL_DB_SETUP);
-        setDb(newDb);
-        setIsReady(true);
-        fetchSchema(newDb);
-      } catch (e) {
-        console.error("Failed to initialize database", e);
-        setError("Failed to load SQL engine.");
+  // Initialize DB Worker
+  useEffect(() => {
+    // Instantiate background Web Worker
+    const worker = new Worker(new URL('./sqlWorker.ts', import.meta.url));
+    workerRef.current = worker;
+
+    // Listen to messages from background worker thread
+    worker.onmessage = (event: MessageEvent) => {
+      const { type, payload } = event.data;
+
+      switch (type) {
+        case 'INIT_SUCCESS': {
+          setTables(payload.tables);
+          setIsReady(true);
+          break;
+        }
+        case 'RUN_SUCCESS': {
+          setResults(payload.results);
+          setTables(payload.tables);
+          setIsExecutingQuery(false);
+          break;
+        }
+        case 'RESET_SUCCESS': {
+          setTables(payload.tables);
+          setResults(null);
+          setError(null);
+          setCode(INITIAL_SQL_CODE);
+          setIsExecutingQuery(false);
+          break;
+        }
+        case 'IMPORT_SUCCESS': {
+          setTables(payload.tables);
+          setResults(null);
+          setError(null);
+          const safeName = payload.fileName.replace(/[^a-zA-Z0-9._-]/g, '_');
+          setCode(`-- Database imported: ${safeName}`);
+          setIsExecutingQuery(false);
+          break;
+        }
+        case 'EXPORT_SUCCESS': {
+          const blob = new Blob([payload.buffer], { type: 'application/x-sqlite3' });
+          const url = window.URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = 'sql-playground-export.sqlite';
+          document.body.appendChild(a);
+          a.click();
+          window.URL.revokeObjectURL(url);
+          document.body.removeChild(a);
+          setIsExecutingQuery(false);
+          break;
+        }
+        case 'ERROR': {
+          setError(payload.error);
+          setIsExecutingQuery(false);
+          break;
+        }
       }
     };
 
-    initDB();
+    // Initialize database on mount
+    worker.postMessage({ type: 'INIT', payload: { initSqlText: INITIAL_DB_SETUP } });
+
+    // Clean up worker on unmount
+    return () => {
+      worker.terminate();
+    };
   }, []);
 
   // Sync Dark Mode with DOM
@@ -104,92 +143,25 @@ export default function App() {
     }
   }, [isDarkMode]);
 
-  const fetchSchema = (database: any) => {
-    try {
-      // Get all table and view names
-      const result = database.exec("SELECT name, type FROM sqlite_master WHERE type IN ('table', 'view') AND name NOT LIKE 'sqlite_%' ORDER BY name");
-      
-      if (result.length > 0) {
-        const rows = result[0].values;
-        
-        const newSchema: TableSchema[] = rows.map((row: any[]) => {
-          const tableName = row[0];
-          const type = row[1];
-          
-          let columns: string[] = [];
-          
-          try {
-            // Get columns for each table/view
-            // PRAGMA table_info works for views too. 
-            // We wrap in try/catch because querying a broken view (e.g. invalid column ref) can throw.
-            const columnsResult = database.exec(`PRAGMA table_info("${tableName}")`);
-            columns = columnsResult.length > 0 
-              ? columnsResult[0].values.map((col: any[]) => col[1]) // col[1] is name
-              : [];
-          } catch (err) {
-            console.warn(`Could not fetch schema for ${type} '${tableName}':`, err);
-            // Default to empty columns if view is invalid
-          }
-          
-          return {
-            tableName,
-            columns,
-            type
-          };
-        });
-        
-        setTables(newSchema);
-      } else {
-        setTables([]);
-      }
-    } catch (e) {
-      console.error("Error fetching schema:", e);
-    }
-  };
-
   const handleRun = (sqlToRun: string) => {
-    if (!db) return;
-    
+    if (!workerRef.current) return;
     setError(null);
     setResults(null);
-
-    try {
-      // exec returns an array of result objects
-      const res = db.exec(sqlToRun);
-      setResults(res);
-      
-      // Refresh schema in case of CREATE/DROP tables or views
-      fetchSchema(db);
-      
-      // On mobile, switch to output tab to see results
-      setMobileTab('output');
-    } catch (err: any) {
-      setError(err.message);
-      setMobileTab('output'); // Show error in output tab
-    }
+    setIsExecutingQuery(true);
+    workerRef.current.postMessage({ type: 'RUN', payload: { sqlToRun } });
+    
+    // On mobile, switch to output tab to see results
+    setMobileTab('output');
   };
 
   const handleReset = () => {
-    if (!db) return;
+    if (!workerRef.current) return;
+    setError(null);
+    setResults(null);
+    setIsExecutingQuery(true);
+    workerRef.current.postMessage({ type: 'RESET', payload: { initSqlText: INITIAL_DB_SETUP } });
     
-    // Close existing DB
-    db.close();
-    
-    // Re-initialize (Synchronously since SQL engine is loaded)
-    window.initSqlJs({
-       locateFile: (file: string) => `https://cdnjs.cloudflare.com/ajax/libs/sql.js/1.8.0/${file}`
-    }).then((SQL: any) => {
-       const newDb = new SQL.Database();
-       newDb.run(INITIAL_DB_SETUP);
-       setDb(newDb);
-       fetchSchema(newDb);
-       
-       // Clear output and reset editor
-       setResults(null);
-       setError(null);
-       setCode(INITIAL_SQL_CODE);
-       setMobileTab('editor');
-    });
+    setMobileTab('editor');
   };
 
   const handleTableSelect = (tableName: string) => {
@@ -199,28 +171,17 @@ export default function App() {
   };
 
   const handleLoadQuestion = (question: Question) => {
-    const newCode = `-- Question: ${question.title}\n-- ${question.description}\n\nSELECT * FROM Customers; -- Replace with your query`;
-    setCode(newCode);
+    // Create a safe starter template for the question instead of inserting a hardcoded table
+    const starter = `-- Question: ${question.title}\n-- ${question.description}\n\n-- Write your SQL query below. Replace the example as needed.\n-- Example:\n-- SELECT * FROM Customers;\n\n`;
+    setCode(starter);
     setMobileTab('editor'); // Switch to editor so user can start typing
   };
 
   const handleExport = () => {
-    if (!db) return;
-    try {
-      const binaryArray = db.export();
-      const blob = new Blob([binaryArray], { type: 'application/x-sqlite3' });
-      const url = window.URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = 'sql-playground-export.sqlite';
-      document.body.appendChild(a);
-      a.click();
-      window.URL.revokeObjectURL(url);
-      document.body.removeChild(a);
-    } catch (e) {
-      console.error("Export failed", e);
-      setError("Failed to export database.");
-    }
+    if (!workerRef.current) return;
+    setError(null);
+    setIsExecutingQuery(true);
+    workerRef.current.postMessage({ type: 'EXPORT' });
   };
 
   const handleImportClick = () => {
@@ -253,32 +214,13 @@ export default function App() {
 
     reader.onload = async (event) => {
         try {
-            if (!window.initSqlJs) throw new Error("SQL.js not ready");
-            
-            const SQL = await window.initSqlJs({
-                 locateFile: (file: string) => `https://cdnjs.cloudflare.com/ajax/libs/sql.js/1.8.0/${file}`
-            });
-
-            if (db) db.close();
-
-            let newDb;
-            if (isSqlScript) {
-                const sqlText = event.target?.result as string;
-                newDb = new SQL.Database();
-                newDb.run(sqlText);
-            } else {
-                const buffer = event.target?.result as ArrayBuffer;
-                const u8 = new Uint8Array(buffer);
-                newDb = new SQL.Database(u8);
-            }
-
-            setDb(newDb);
-            fetchSchema(newDb);
-            setResults(null);
-            setError(null);
-            // Sanitize filename in comment just in case, though usually unnecessary in comments
-            const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, '_');
-            setCode(`-- Database imported: ${safeName}`); 
+            if (!workerRef.current) throw new Error("Database engine not ready");
+            const buffer = event.target?.result as ArrayBuffer;
+            setIsExecutingQuery(true);
+            workerRef.current.postMessage(
+              { type: 'IMPORT', payload: { buffer, isSqlScript, fileName: file.name } },
+              [buffer] // Transfer ownership of ArrayBuffer for high performance
+            );
         } catch (err: any) {
             console.error(err);
             setError("Failed to import database. The file might be corrupted or incompatible.");
@@ -407,11 +349,18 @@ export default function App() {
               onChange={setCode}
               onRun={handleRun} 
               onReset={handleReset}
-              isDarkMode={isDarkMode}
             />
           </div>
-          <div className="flex-1 min-h-[200px]">
+          <div className="flex-1 min-h-[200px] relative">
             <OutputPanel results={results} error={error} />
+            {isExecutingQuery && (
+              <div className="absolute inset-0 bg-white/50 dark:bg-gray-800/50 backdrop-blur-sm flex items-center justify-center z-10 transition-all duration-200">
+                <div className="flex items-center gap-2 px-4 py-2 bg-white dark:bg-gray-700 shadow-md rounded-lg border border-gray-200 dark:border-gray-600">
+                  <Loader2 className="w-5 h-5 animate-spin text-brand-600 dark:text-brand-400" />
+                  <span className="text-sm font-medium text-gray-600 dark:text-gray-200">Running Query...</span>
+                </div>
+              </div>
+            )}
           </div>
         </div>
 
@@ -476,14 +425,21 @@ export default function App() {
                   onChange={setCode}
                   onRun={handleRun} 
                   onReset={handleReset} 
-                  isDarkMode={isDarkMode}
                />
             </div>
 
             {/* Output View */}
             <div className={`absolute inset-0 flex flex-col ${mobileTab === 'output' ? 'z-10' : 'z-0 invisible'}`}>
-               <div className="h-full [&>div]:border-0 [&>div]:shadow-none [&>div]:rounded-none">
+               <div className="h-full [&>div]:border-0 [&>div]:shadow-none [&>div]:rounded-none relative">
                   <OutputPanel results={results} error={error} />
+                  {isExecutingQuery && (
+                    <div className="absolute inset-0 bg-white/50 dark:bg-gray-800/50 backdrop-blur-sm flex items-center justify-center z-10 transition-all duration-200">
+                      <div className="flex items-center gap-2 px-4 py-2 bg-white dark:bg-gray-700 shadow-md rounded-lg border border-gray-200 dark:border-gray-600">
+                        <Loader2 className="w-5 h-5 animate-spin text-brand-600 dark:text-brand-400" />
+                        <span className="text-sm font-medium text-gray-600 dark:text-gray-200">Running Query...</span>
+                      </div>
+                    </div>
+                  )}
                </div>
             </div>
 

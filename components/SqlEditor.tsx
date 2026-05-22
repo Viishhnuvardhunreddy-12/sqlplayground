@@ -1,6 +1,6 @@
 import React, { useState, useRef, useMemo } from 'react';
 import { Play, RotateCcw, Palette, Zap } from 'lucide-react';
-import { SqlEditorProps, EditorTheme } from '../types';
+import { SqlEditorProps } from '../types';
 import { EDITOR_THEMES, SQL_KEYWORDS, SQL_FUNCTIONS } from '../constants';
 
 // Helper to escape HTML for safe rendering
@@ -13,7 +13,7 @@ const escapeHtml = (unsafe: string) => {
     .replace(/'/g, "&#039;");
 };
 
-export const SqlEditor: React.FC<SqlEditorProps> = ({ code, onChange, onRun, onReset, isDarkMode = false }) => {
+export const SqlEditor: React.FC<SqlEditorProps> = ({ code, onChange, onRun, onReset }) => {
   const [activeTheme, setActiveTheme] = useState(EDITOR_THEMES[0]);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const preRef = useRef<HTMLPreElement>(null);
@@ -38,11 +38,12 @@ export const SqlEditor: React.FC<SqlEditorProps> = ({ code, onChange, onRun, onR
     const start = textareaRef.current.selectionStart;
     const end = textareaRef.current.selectionEnd;
     
+    // If nothing is selected, run the whole editor content instead of showing a blocking alert
     if (start === end) {
-      alert("Please highlight the SQL query you want to execute.");
+      onRun(code);
       return;
     }
-    
+
     const selectedCode = code.substring(start, end);
     onRun(selectedCode);
   };
