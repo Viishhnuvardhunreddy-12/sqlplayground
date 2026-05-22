@@ -247,6 +247,17 @@ export default function App() {
     );
   }
 
+  // Handle auth routes before waiting for SQL engine — no need to load DB for sign-in/sign-up
+  const pathname = window.location.pathname;
+
+  if (pathname === '/sign-in') {
+    return <SignInPage />;
+  }
+
+  if (pathname === '/sign-up') {
+    return <SignUpPage />;
+  }
+
   if (!isReady) {
     return (
       <div className="flex items-center justify-center h-screen bg-gray-100 dark:bg-gray-900 gap-2 text-gray-600 dark:text-gray-300">
@@ -256,12 +267,7 @@ export default function App() {
     );
   }
 
-  // Handle routing based on pathname
-  const pathname = window.location.pathname;
-  
-  if (pathname === '/sign-up') {
-    return <SignUpPage />;
-  }
+  // Handle routing based on pathname — sign-in/sign-up handled above before SQL engine loads
 
   return (
     <>
